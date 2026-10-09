@@ -1104,7 +1104,20 @@ static int psi_memory_show(struct seq_file *m, void *v)
 
 static int psi_cpu_show(struct seq_file *m, void *v)
 {
-	return psi_show(m, &psi_system, PSI_CPU);
+	int ret = psi_show(m, &psi_system, PSI_CPU);
+
+	/*
+	 * System-wide CPU full pressure is undefined. Newer kernels expose a
+	 * zero full line for ABI compatibility with readers expecting both
+	 * some and full (see Documentation/accounting/psi.txt). Do not change
+	 * psi_show() to index a second CPU state: this backport has no CPU_FULL
+	 * accounting and that index is PSI_NONIDLE, not full pressure.
+	 * Keep cgroup reporting and trigger semantics unchanged.
+	 */
+	if (!ret)
+		seq_puts(m, "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
+
+	return ret;
 }
 
 static int psi_io_open(struct inode *inode, struct file *file)

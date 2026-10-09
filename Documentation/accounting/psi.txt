@@ -38,6 +38,12 @@ respective file in /proc/pressure/ -- cpu, memory, and io.
 The format for CPU is as such:
 
 some avg10=0.00 avg60=0.00 avg300=0.00 total=0
+full avg10=0.00 avg60=0.00 avg300=0.00 total=0
+
+System-wide CPU full pressure is undefined. /proc/pressure/cpu exports a
+zero full line for compatibility with newer userspace, following upstream
+Linux. This does not add CPU full accounting or CPU full triggers to this
+4.19 backport. Per-cgroup CPU pressure continues to expose only some.
 
 and for memory and IO:
 
