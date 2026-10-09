@@ -114,6 +114,9 @@ struct ft5x46_data {
 	unsigned int test_result;
 	bool irq_enabled;
 	bool in_suspend;
+#ifdef CONFIG_TOUCHSCREEN_XIAOMI_POLARIS_PALM
+	bool palm_enabled;
+#endif
 #ifdef CONFIG_TOUCHSCREEN_FT5X46P_PROXIMITY
 	bool proximity_enable;
 	bool proximity_near;

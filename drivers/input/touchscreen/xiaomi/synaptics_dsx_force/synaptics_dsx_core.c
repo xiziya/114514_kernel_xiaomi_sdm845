@@ -42,6 +42,7 @@
 #include <linux/regulator/consumer.h>
 #include "synaptics_dsx.h"
 #include "synaptics_dsx_core.h"
+#include "../xiaomi_palm.h"
 
 #ifdef KERNEL_ABOVE_2_6_38
 #include <linux/input/mt.h>
@@ -259,6 +260,115 @@ static ssize_t synaptics_rmi4_irq_enable_show(struct device *dev,
 
 static ssize_t synaptics_rmi4_irq_enable_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t count);
+
+#ifdef CONFIG_TOUCHSCREEN_XIAOMI_POLARIS_PALM
+/* Register protocol from Xiaomi dipper-q-oss, not generic RMI addresses. */
+static int synaptics_palm_hw(struct synaptics_rmi4_data *d, bool on)
+{
+	const struct synaptics_dsx_board_data *b = d->hw_if->board_data;
+	u8 v, enable = on, update = 4;
+	int ret;
+
+	ret = synaptics_rmi4_reg_read(d, F12_2D_CTRL23, &v, 1);
+	if (ret < 0)
+		return ret;
+	v = on ? (v | BIT(2)) : (v & ~BIT(2));
+	ret = synaptics_rmi4_reg_write(d, F12_2D_CTRL23, &v, 1);
+	if (ret < 0)
+		return ret;
+	ret = synaptics_rmi4_reg_write(d, F51_CUSTOM_CTRL109, &enable, 1);
+	if (ret < 0)
+		return ret;
+	if (on && b->palm_rx_area) {
+		v = b->palm_rx_area >> 8;
+		ret = synaptics_rmi4_reg_write(d, F51_CUSTOM_CTRL110, &v, 1);
+		if (ret < 0)
+			return ret;
+		v = b->palm_rx_area;
+		ret = synaptics_rmi4_reg_write(d, F51_CUSTOM_CTRL111, &v, 1);
+		if (ret < 0)
+			return ret;
+	}
+	if (on && b->palm_rx_channel) {
+		v = b->palm_rx_channel;
+		ret = synaptics_rmi4_reg_write(d, F51_CUSTOM_CTRL112, &v, 1);
+		if (ret < 0)
+			return ret;
+	}
+	if (on && b->palm_tx_disable) {
+		v = b->palm_tx_disable;
+		ret = synaptics_rmi4_reg_write(d, F51_CUSTOM_CTRL113, &v, 1);
+		if (ret < 0)
+			return ret;
+	}
+	ret = synaptics_rmi4_reg_write(d, F54_FORCE_UPDATE, &update, 1);
+	return ret < 0 ? ret : 0;
+}
+
+static int synaptics_palm_set(void *context, bool on)
+{
+	struct synaptics_rmi4_data *d = context;
+	int ret = 0;
+
+	mutex_lock(&d->rmi4_reset_mutex);
+	mutex_lock(&d->palm_lock);
+	if (d->fw_updating || d->flash_prog_mode) {
+		ret = -EBUSY;
+		goto out;
+	}
+#ifdef CONFIG_SECURE_TOUCH
+	if (atomic_read(&d->st_enabled)) {
+		ret = -EBUSY;
+		goto out;
+	}
+#endif
+	/* Cache requests while powered down, replay only after resume. */
+	if (!d->palm_paused && !d->suspend)
+		ret = synaptics_palm_hw(d, on);
+	if (!ret)
+		d->palm_enabled = on;
+out:
+	mutex_unlock(&d->palm_lock);
+	mutex_unlock(&d->rmi4_reset_mutex);
+	return ret;
+}
+
+/* Called with reset_mutex held after reinitializing the firmware. */
+static void synaptics_palm_restore(struct synaptics_rmi4_data *d)
+{
+	int ret;
+
+	mutex_lock(&d->palm_lock);
+	if (d->palm_enabled && !d->palm_paused && !d->suspend) {
+		ret = synaptics_palm_hw(d, true);
+		if (ret)
+			dev_warn_ratelimited(&d->pdev->dev,
+					     "palm restore failed: %d\n", ret);
+	}
+	mutex_unlock(&d->palm_lock);
+}
+
+static void synaptics_palm_pause(struct synaptics_rmi4_data *d, bool pause)
+{
+	int ret = 0;
+
+	mutex_lock(&d->rmi4_reset_mutex);
+	mutex_lock(&d->palm_lock);
+	d->palm_paused = pause;
+	if (d->palm_enabled)
+		ret = synaptics_palm_hw(d, !pause);
+	if (pause)
+		xiaomi_palm_report(d, false);
+	if (ret)
+		dev_warn_ratelimited(&d->pdev->dev,
+				     "palm power transition failed: %d\n", ret);
+	mutex_unlock(&d->palm_lock);
+	mutex_unlock(&d->rmi4_reset_mutex);
+}
+#else
+static void synaptics_palm_restore(struct synaptics_rmi4_data *d) { }
+static void synaptics_palm_pause(struct synaptics_rmi4_data *d, bool pause) { }
+#endif
 
 static ssize_t synaptics_rmi4_panel_color_show(struct device *dev,
 		struct device_attribute *attr, char *buf);
@@ -1537,6 +1647,7 @@ static int synaptics_rmi4_f12_abs_report(struct synaptics_rmi4_data *rmi4_data,
 	int pressure;
 #endif
 	int touchs = 0;
+	bool palm_detected = false;
 #ifdef REPORT_2D_PRESSURE
 	unsigned char f_fingers;
 	unsigned char f_lsb;
@@ -1768,6 +1879,7 @@ static int synaptics_rmi4_f12_abs_report(struct synaptics_rmi4_data *rmi4_data,
 			rmi4_data->touchs |= BIT(finger);
 			break;
 		case F12_PALM_STATUS:
+			palm_detected = true;
 			dev_dbg(rmi4_data->pdev->dev.parent,
 					"%s: palm event,palm_enabled:%u",
 					__func__, rmi4_data->palm_enabled);
@@ -1813,6 +1925,8 @@ static int synaptics_rmi4_f12_abs_report(struct synaptics_rmi4_data *rmi4_data,
 		}
 	}
 
+	/* Also release a palm when it becomes an ordinary finger. */
+	xiaomi_palm_report(rmi4_data, palm_detected);
 	for (finger = 0; finger < fhandler->num_of_data_points; finger++) {
 		if (BIT(finger) & (rmi4_data->touchs ^ touchs)) {
 			input_mt_slot(rmi4_data->input_dev, finger);
@@ -4429,6 +4543,7 @@ static int synaptics_rmi4_free_fingers(struct synaptics_rmi4_data *rmi4_data)
 	unsigned char ii;
 
 	mutex_lock(&(rmi4_data->rmi4_report_mutex));
+	xiaomi_palm_report(rmi4_data, false);
 
 #ifdef TYPE_B_PROTOCOL
 	for (ii = 0; ii < rmi4_data->num_of_fingers; ii++) {
@@ -4565,6 +4680,8 @@ exit:
 	synaptics_rmi4_irq_enable(rmi4_data, true, false);
 
 	mutex_unlock(&exp_data.mutex);
+	if (!retval)
+		synaptics_palm_restore(rmi4_data);
 
 	mutex_unlock(&(rmi4_data->rmi4_reset_mutex));
 
@@ -4606,6 +4723,7 @@ static int synaptics_rmi4_reinit_device(struct synaptics_rmi4_data *rmi4_data)
 	mutex_unlock(&exp_data.mutex);
 
 	synaptics_rmi4_set_configured(rmi4_data);
+	synaptics_palm_restore(rmi4_data);
 
 	retval = 0;
 
@@ -4662,6 +4780,8 @@ static int synaptics_rmi4_reset_device(struct synaptics_rmi4_data *rmi4_data,
 	retval = 0;
 
 exit:
+	if (!retval)
+		synaptics_palm_restore(rmi4_data);
 	synaptics_rmi4_irq_enable(rmi4_data, true, false);
 
 	mutex_unlock(&(rmi4_data->rmi4_reset_mutex));
@@ -5031,6 +5151,9 @@ static int synaptics_rmi4_probe(struct platform_device *pdev)
 //	rmi4_data->hw_version = get_hw_version_major();
 
 	mutex_init(&(rmi4_data->rmi4_reset_mutex));
+#ifdef CONFIG_TOUCHSCREEN_XIAOMI_POLARIS_PALM
+	mutex_init(&rmi4_data->palm_lock);
+#endif
 	mutex_init(&(rmi4_data->rmi4_report_mutex));
 	mutex_init(&(rmi4_data->rmi4_io_ctrl_mutex));
 	mutex_init(&(rmi4_data->rmi4_exp_init_mutex));
@@ -5268,7 +5391,15 @@ static int synaptics_rmi4_probe(struct platform_device *pdev)
 
 #ifdef CONFIG_SYNA_TOUCH_COUNT_DUMP
 	if (rmi4_data->syna_tp_class == NULL)
+#ifdef CONFIG_TOUCHSCREEN_XIAOMI_POLARIS_PALM
+		rmi4_data->syna_tp_class = xiaomi_palm_class();
+#else
 		rmi4_data->syna_tp_class = class_create(THIS_MODULE, "touch");
+#endif
+	if (IS_ERR_OR_NULL(rmi4_data->syna_tp_class)) {
+		retval = -ENODEV;
+		goto err_sysfs_panel_vendor;
+	}
 
 	rmi4_data->syna_touch_dev = device_create(rmi4_data->syna_tp_class, NULL, 0x20, rmi4_data, "touch_suspend_notify");
 
@@ -5286,7 +5417,13 @@ static int synaptics_rmi4_probe(struct platform_device *pdev)
 	}
 #endif
 
-	return retval;
+#ifdef CONFIG_TOUCHSCREEN_XIAOMI_POLARIS_PALM
+	retval = xiaomi_palm_register(rmi4_data, synaptics_palm_set);
+	if (retval)
+		dev_warn(&pdev->dev, "palm interface unavailable: %d\n", retval);
+#endif
+	/* A failed optional sensor must not take away the touchscreen. */
+	return 0;
 
 #ifdef CONFIG_SYNA_TOUCH_COUNT_DUMP
 err_clickdump:
@@ -5365,6 +5502,8 @@ static int synaptics_rmi4_remove(struct platform_device *pdev)
 	struct synaptics_rmi4_data *rmi4_data = platform_get_drvdata(pdev);
 	const struct synaptics_dsx_board_data *bdata =
 			rmi4_data->hw_if->board_data;
+
+	xiaomi_palm_unregister(rmi4_data);
 
 #ifdef CONFIG_SYNA_TOUCH_COUNT_DUMP
 		if (rmi4_data->hw_if->board_data->dump_click_count && !rmi4_data->current_clicknum_file) {
@@ -5964,6 +6103,7 @@ static int synaptics_rmi4_suspend(struct device *dev)
 	if (bdata->cut_off_power || (rmi4_data->chip_is_tddi && !rmi4_data->wakeup_en)) {
 		if (rmi4_data->fw_updating)
 			return 0;
+		synaptics_palm_pause(rmi4_data, true);
 
 		synaptics_rmi4_irq_enable(rmi4_data, false, false);
 
@@ -5980,6 +6120,7 @@ static int synaptics_rmi4_suspend(struct device *dev)
 		synaptics_rmi4_enable_reg(rmi4_data, false);
 	} else {
 		synaptics_secure_touch_stop(rmi4_data, 1);
+		synaptics_palm_pause(rmi4_data, true);
 
 		synaptics_rmi4_irq_enable(rmi4_data, false, false);
 
@@ -6083,6 +6224,7 @@ static int synaptics_rmi4_resume(struct device *dev)
 
 	if (rmi4_data->enable_cover_mode)
 		cover_mode_set(rmi4_data, rmi4_data->enable_cover_mode);
+	synaptics_palm_pause(rmi4_data, false);
 
 	sysfs_notify(&rmi4_data->syna_touch_dev->kobj, NULL, "touch_suspend_notify");
 	return 0;

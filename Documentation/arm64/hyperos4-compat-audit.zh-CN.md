@@ -1,5 +1,46 @@
 # HyperOS 4 .32 接口兼容核对
 
+## 后续更新：官方 4.9 palm 接口移植
+
+在 PSI 修复 e3b2e749e 之后，找到与 ROM 一致的小米官方 dipper-q-oss 实现。
+本轮已增加内核侧 palm 文本/阻塞接口、Synaptics F12 事件及 FT5X46 状态读取，
+并在 polaris 配置启用。下面的“待修复”章节保留第一轮调查记录，
+其中“本分支缺少节点”描述的是移植前状态；ROM 权限配套仍未部署。
+
+官方来源均固定到 dcfb1676925aec83b06ae04fd8ca989ced75067c，根 Makefile
+确认版本为 4.9.186：
+
+- https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/dcfb1676925aec83b06ae04fd8ca989ced75067c/drivers/input/touchscreen/xiaomi/xiaomi_touch.c
+- https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/dcfb1676925aec83b06ae04fd8ca989ced75067c/drivers/input/touchscreen/synaptics_dsx_force/synaptics_dsx_core.c
+- https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/dcfb1676925aec83b06ae04fd8ca989ced75067c/drivers/input/touchscreen/ft5x46/ft5x46_ts.c
+
+只移植 palm 链路，没有导入无实现的 misc ioctl、p_sensor 或整套驱动。
+官方实现使用阻塞 sysfs read，正好对应此包 HAL 的 open/read/close 循环。
+保留官方寄存器协议及现有 DT 参数，同时修正错误返回、事件同步、重复事件、
+deactivate 唤醒、移除时退出等待和 touch 类重复创建等问题。
+Synaptics reset/reinit 与两套驱动休眠恢复保持 palm 启用请求；
+固件更新/安全触摸时不接受新的 Synaptics palm 配置写入。
+普通指触的现有上报链路不替换，FT5X46 palm 读取失败仍允许普通触摸处理。
+
+新开关仅对 MACH_XIAOMI_D5X 且两套驱动内建的配置可用，默认不影响其他机型。
+旧温控、显示、电源 DTS、Wi-Fi、SELinux、PSI 与工作流没有改动。
+“关闭一些/开启一些”性能项没有具体名称，不能由 OSS/LOS 缩写推导配置清单。
+
+新增发现：参考包 hal_sensors_default 对 vendor_sysfs_palm_sensor 缺少 write，
+实际 HAL 却使用 O_RDWR。因此内核编译成功不等于 enforcing 下传感器已可用；
+见 [ROM 配套权限](hyperos4-rom/README.zh-CN.md)。未改写参考镜像或手机。
+
+本轮验证：Clang 21 的新增桥接/两套触摸核心对象通过；Clang 12.0.5 的
+已启用触摸子树与 PSI 对象编译通过。原有 FT5X46 VLA、固件更新 unused 变量
+以及宿主 modpost const 警告未作为本轮修改内容。
+宿主测试执行实际桥接 C，覆盖阻塞、真实事件、重复事件、失败透传、
+信号中断、deactivate 唤醒、注销和重新注册；不模拟真实固件或 SELinux。
+Clang 12 下新开关开启/关闭两种配置均完成触摸子树编译，关闭时 built-in.a
+不含 xiaomi_palm.o，重新开启后确认该对象入库；最终输出配置恢复为开启。
+checkpatch 新桥接的 0664 权限提示为沿用官方 ABI，保留并说明，
+实际服务访问仍应由 ROM ueventd 与 SELinux 精确授权。
+没有全量 boot/AK3 编译和实机验证，不能宣称黑屏已修复。
+
 ## 范围
 
 目标：114514_kernel_xiaomi_sdm845 的 hyperos4-thermal-compat 分支。

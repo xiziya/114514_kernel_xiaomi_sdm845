@@ -14,6 +14,7 @@
  */
 #include "ft5x46_ts.h"
 #include "ft8716_pramboot.h"
+#include "../xiaomi_palm.h"
 
 /* #define FT5X46_DEBUG_PERMISSION */
 #define FT5X46_APK_DEBUG_CHANNEL
@@ -1754,6 +1755,45 @@ static int ft5x46_wakeup_reconfigure(struct ft5x46_data *ft5x46, bool enable)
 	return error;
 }
 
+#ifdef CONFIG_TOUCHSCREEN_XIAOMI_POLARIS_PALM
+/* Xiaomi dipper-q-oss FT5X46 protocol: 0x9a control, 0x9b state. */
+static int ft5x46_palm_set(void *context, bool on)
+{
+	struct ft5x46_data *d = context;
+	int ret = 0;
+
+	mutex_lock(&d->mutex);
+	if (!d->hw_is_ready) {
+		ret = -EAGAIN;
+		goto out;
+	}
+	if (!d->in_suspend)
+		ret = ft5x46_write_byte(d, 0x9a, on ? 0x05 : 0x00);
+	if (!ret)
+		d->palm_enabled = on;
+out:
+	mutex_unlock(&d->mutex);
+	return ret;
+}
+
+/* Caller holds the driver's mutex; retain the requested state across sleep. */
+static void ft5x46_palm_pause(struct ft5x46_data *d, bool pause)
+{
+	int ret;
+
+	if (d->palm_enabled) {
+		ret = ft5x46_write_byte(d, 0x9a, pause ? 0x00 : 0x05);
+		if (ret)
+			dev_warn_ratelimited(d->dev,
+					     "palm power transition failed: %d\n", ret);
+	}
+	if (pause)
+		xiaomi_palm_report(d, false);
+}
+#else
+static void ft5x46_palm_pause(struct ft5x46_data *d, bool pause) { }
+#endif
+
 static irqreturn_t ft5x46_interrupt(int irq, void *dev_id)
 {
 	struct ft5x46_data *ft5x46 = dev_id;
@@ -1761,6 +1801,22 @@ static irqreturn_t ft5x46_interrupt(int irq, void *dev_id)
 	u8 val = 0;
 
 	mutex_lock(&ft5x46->mutex);
+#ifdef CONFIG_TOUCHSCREEN_XIAOMI_POLARIS_PALM
+	if (ft5x46->palm_enabled && !ft5x46->in_suspend) {
+		error = ft5x46_read_byte(ft5x46, 0x9b, &val);
+		if (!error) {
+			xiaomi_palm_report(ft5x46, !!val);
+			if (val) {
+				ft5x46_clear_touch_event(ft5x46);
+				goto out;
+			}
+		} else {
+			/* Palm failure must not discard otherwise valid finger input. */
+			dev_warn_ratelimited(ft5x46->dev,
+					     "palm sample failed: %d\n", error);
+		}
+	}
+#endif
 	if (ft5x46->wakeup_mode && ft5x46->in_suspend) {
 		error = ft5x46_read_byte(ft5x46, 0xD0, &val);
 		if (error)
@@ -1816,10 +1872,12 @@ int ft5x46_suspend(struct ft5x46_data *ft5x46)
 
 	mutex_lock(&ft5x46->mutex);
 	if (ft5x46->wakeup_mode) {
+		ft5x46_palm_pause(ft5x46, true);
 		dev_info(ft5x46->dev, "enter wakeup gesture mode\n");
 		error = ft5x46_write_byte(ft5x46, 0xD0, 0x01);	/* Enable wakeup gesture */
 		error |= ft5x46_write_byte(ft5x46, 0xD1, 0x14);	/* Only enable swipe up and double click */
 	} else {
+		ft5x46_palm_pause(ft5x46, true);
 		error = ft5x46_write_byte(ft5x46,
 				FT5X0X_ID_G_PMODE, FT5X0X_POWER_HIBERNATE);
 	}
@@ -1875,6 +1933,7 @@ int ft5x46_resume(struct ft5x46_data *ft5x46)
 
 	mutex_lock(&ft5x46->mutex);
 	ft5x46->in_suspend = false;
+	ft5x46_palm_pause(ft5x46, false);
 
 	schedule_delayed_work(&ft5x46->lcd_esdcheck_work,
 				msecs_to_jiffies(FT5X46_ESD_CHECK_PERIOD));
@@ -3696,6 +3755,11 @@ void ft5x46_hw_init_work(struct work_struct *work)
 
 	ft5x46_enable_irq(ft5x46);
 	ft5x46->hw_is_ready = true;
+#ifdef CONFIG_TOUCHSCREEN_XIAOMI_POLARIS_PALM
+	error = xiaomi_palm_register(ft5x46, ft5x46_palm_set);
+	if (error)
+		dev_warn(dev, "palm interface unavailable: %d\n", error);
+#endif
 
 	queue_delayed_work(ft5x46->lcd_esdcheck_workqueue,
 						&ft5x46->lcd_esdcheck_work,
@@ -4356,6 +4420,7 @@ void ft5x46_remove(struct ft5x46_data *ft5x46)
 	struct ft5x46_ts_platform_data *pdata = ft5x46->dev->platform_data;
 
 	cancel_work_sync(&ft5x46->work);
+	xiaomi_palm_unregister(ft5x46);
 	if (!ft5x46->hw_is_ready) {
 		kfree(ft5x46);
 		if (vir_keypad) {

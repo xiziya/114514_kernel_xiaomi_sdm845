@@ -341,6 +341,10 @@ struct synaptics_rmi4_data {
 	struct regulator *disp_reg;
 	struct regulator *bus_reg;
 	struct mutex rmi4_reset_mutex;
+#ifdef CONFIG_TOUCHSCREEN_XIAOMI_POLARIS_PALM
+	struct mutex palm_lock;
+	bool palm_paused;
+#endif
 	struct mutex rmi4_report_mutex;
 	struct mutex rmi4_io_ctrl_mutex;
 	struct mutex rmi4_exp_init_mutex;

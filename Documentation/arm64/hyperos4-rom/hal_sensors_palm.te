@@ -1,0 +1,5 @@
+# ROM vendor policy source fragment, NOT a kernel policy bypass.
+# The .32 reference policy already grants open/read/getattr/etc. on this type.
+# Its sensors.touch.so opens palm_sensor O_RDWR and writes 1/0 to activate.
+# Merge into the existing hal_sensors_default vendor policy and rebuild it.
+allow hal_sensors_default vendor_sysfs_palm_sensor:file write;

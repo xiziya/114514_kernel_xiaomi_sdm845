@@ -4,6 +4,17 @@ source "drivers/input/touchscreen/xiaomi/nt36xxx_mi/Kconfig"
 source "drivers/input/touchscreen/xiaomi/ft5x46/Kconfig"
 source "drivers/input/touchscreen/xiaomi/focaltech_touch_mi/Kconfig"
 
+config TOUCHSCREEN_XIAOMI_POLARIS_PALM
+	bool "Xiaomi polaris palm sensor sysfs interface"
+	depends on MACH_XIAOMI_D5X
+	depends on TOUCHSCREEN_SYNAPTICS_DSX_CORE_FORCE=y && TOUCHSCREEN_FT5X46=y
+	help
+	  Port the Xiaomi SDM845 Android 10 palm sensor interface for the
+	  Synaptics DSX Force and FT5X46 firmware used on polaris. Provides
+	  blocking reads at /sys/class/touch/touch_dev/palm_sensor.
+	  Enable only with a vendor HAL using that interface. No other
+	  touchfeature ioctls, performance or thermal policy are changed.
+
 config INPUT_PRESS_NDT
 	bool "ndt"
 	default n
