@@ -1,5 +1,114 @@
 # HyperOS 4 .32 接口兼容核对
 
+## 2026-10：实机原 boot 配置对照
+
+用户提供的 `config` 与此前从洛雪原 boot 提取的配置 SHA-256 均为
+`9fc08391e0848b377bcead919584393d1242c294f2dd8b2ee21207c02f21e367`。
+配置头中的 5.15.207 是伪装版本；这里的源码实际为 4.19，不能整份照搬。
+参考配置不是刷入本分支、再经工作流集成 SukiSU/SUSFS/DroidSpace 后的最终配置。
+
+将 `sdm845-perf_defconfig`、`sdm845-common.config`、`polaris.config`
+按顺序合并并运行 `olddefconfig`，与参考配置的 `scripts/diffconfig`
+条目数从 151 降至 98。这里既包含工具链版本和本树没有的私有特性，
+也包含不应仅凭开关不同就改动的调度、安全及文件系统实现。
+
+随后又直接检查了用户提供的 `polaris-SukiSU-Non-GKI-AK3.zip`，
+没有执行其中的脚本。压缩包校验通过，SHA-256 为
+`c5efa733187de1fa0302b7f4edc588c27e2c8d504f7cc8d4d821f30c46b06dab`；
+从 `Image.gz-dtb`（SHA-256
+`b4fe4c80a1da135f5c5a36ae7845ff176bf8a65a66601085e9d2df5dd51a4075`）
+提取到 6317 行实际编入的 `CONFIG_IKCONFIG` 配置，SHA-256 为
+`a34fa9bb15eac24de37dcec331548eec192f050849e4d291a106fc540bec0184`。
+该镜像为 4.19.325、Clang 12.0.1，`KSU=y`、`KSU_SUSFS=y`，
+也有本分支的 polaris palm 开关。不能仅凭配置证明 DroidSpace
+运行状态或 SELinux/触摸 HAL 在实机上正常。
+
+这份**旧 AK3 的真实配置**与原 boot 相差 137 项；上面 151→98 是
+当前源码本地基线/片段的比较，不是该 AK3 已经修好 39 项。
+尤其要纠正初步推断：旧 AK3 中下列 IPC/cgroup/namespace/网络项
+本来已经开启，本次写入 polaris 片段是让源码配置显式、稳定，不是
+宣称它们在用户刷入的包里缺失。旧 AK3 真正仍不一致的是：
+
+| 项目 | 洛雪原 boot | 旧 AK3 | 本分支 polaris 配置 |
+| --- | --- | --- | --- |
+| `CONFIG_CMDLINE` | `ramoops_memreserve=4M` | `cgroup_disable=pressure` | `ramoops_memreserve=4M` |
+| `CONFIG_ZRAM_WRITEBACK` | 开 | 关 | 开 |
+| `CONFIG_KFENCE` / `CONFIG_SCHEDSTATS` | 关 / 关 | 开 / 开 | 关 / 关 |
+| `CONFIG_INPUT_QTI_HAPTICS` / `CONFIG_LEDS_QPNP_HAPTICS` | 关 / 开 | 开 / 关 | 关 / 开 |
+
+旧 AK3 的触摸开关显示 polaris 片段至少有部分进入最终配置，
+但其触觉驱动及命令行仍保留了基础 defconfig 的值。进一步核对当时
+兼容仓库 `builtin` 工作流的 `configure-kernel.sh`（提交
+`6bdbfde79d14c3f8877ac2e13a4010bdf918fc74`）：设备片段解析器
+只接受 `CONFIG_X=y/m/n`，会跳过标准的 `# CONFIG_X is not set`
+以及 `CONFIG_CMDLINE="..."` 字符串。原片段里恰好使用了这两种写法，
+所以仅修改它而继续选用通用 defconfig 不能完成本次对齐。
+
+现在将关闭项写为工作流可解析的 `CONFIG_X=n`，并新增
+`vendor/polaris-perf_defconfig`，从基础 perf defconfig 与 polaris
+片段生成，承载无法通过片段传入的 `CONFIG_CMDLINE` 字符串。
+工作流保持不变；下一次构建须明确选择：
+
+    defconfig: vendor/polaris-perf_defconfig
+    config: vendor/xiaomi/polaris.config
+
+只填写旧的 `vendor/sdm845-perf_defconfig` 则命令行仍可能保留
+`cgroup_disable=pressure`。新 defconfig 经 `make vendor/polaris-perf_defconfig`
+生成的配置，与“基础 perf defconfig + polaris.config”单独合并的
+`olddefconfig` 输出在 `scripts/diffconfig` 下无差异。
+同时显式保留 polaris 的内建 QCACLD Wi-Fi；以上值均按预期解析。
+这个单独合并配置与原 boot 还有 99 项差异，含工具链和未集成的 KSU，
+不能与旧 AK3 的 137 项直接作质量排名；与“基础 + 通用 + polaris”
+的本地配置相比只差构建策略 `CC_WERROR`，工作流可另行控制它。
+
+本次仅对 polaris 开启原 boot 已有、当前 4.19 Kconfig 也实际支持的接口：
+
+- `SYSVIPC`、`POSIX_MQUEUE`；
+- `CGROUP_PIDS`、`CGROUP_DEVICE`、`CGROUP_NET_PRIO`；
+- `IPC_NS`、`PID_NS`、`USER_NS`；
+- `DEVTMPFS`、`BRIDGE_NETFILTER`、`NF_TABLES`、`NETFILTER_XT_MATCH_ADDRTYPE`；
+- `QCA_CLD_WLAN`，防止只合并 polaris 片段时失去内建 Wi-Fi；旧 AK3
+  已经开启该项，因此它不是旧包 Wi-Fi 故障的已证实根因；
+- `ZRAM_WRITEBACK`，仅提供原 boot 的可选 sysfs 能力，实际写回仍取决于
+  ROM 是否配置有效的 backing device。
+
+原 boot 关闭的 `KFENCE`、`SCHEDSTATS` 在本树的 perf defconfig 中打开，
+现仅对 polaris 关闭这两项采样/调度调试功能，保留 pstore/ramoops 崩溃记录。
+原 boot 还使用 QPNP LED 触觉驱动，旧 AK3 却选择了 QTI 触觉驱动；
+现仅在 polaris 禁用后者并启用前者，不改其他机型。
+原 boot 的 `CONFIG_CMDLINE` 仅有 `ramoops_memreserve=4M`；现移除本树为
+polaris 追加的 `cgroup_disable=pressure`，避免在配置已启用 `PSI` 时又禁止
+cgroup pressure 文件。`CONFIG_CMDLINE_EXTEND=y` 仍在，若引导器自己传入
+同名禁用参数，运行时仍需以 `/proc/cmdline` 为准。
+
+`USER_NS` 增加可用的容器能力，也增加攻击面；这是为对齐原 boot 而非
+黑屏修复证明。`HZ=300`、`FUSE_BPF`、`KPROBES`、CFI/LTO、
+`INIT_ON_ALLOC_DEFAULT_ON` 等差异未盲目调整：它们可能涉及不同的调度时序、
+4.19 回移实现、工具链或安全策略。小米私有 MIUI/MIGT 等选项当前源码
+缺失，写入配置也不会生成对应接口。作者只说“有些该关、有些该开”，
+并未给出这些具体选项的清单。
+
+新提供的 10-10 `日志.txt` 仅有 main/system、没有连续 kernel/pstore。
+其中 `task_load_boost` 请求频繁失败，但原 boot 的资源表也将相关 ID
+标记为不支持；不能据此伪造节点或映射到名字相似的调度接口。
+日志没有确证随机黑屏/关机的内核栈，也没有证明网络验证会扫描内核缺口。
+SELinux 的 `luo_daemon` entrypoint 拒绝仍属 ROM 文件标签问题；
+TEE/密钥本轮不处理。
+
+验证应以工作流**最终合并后的** `.config` 和刷机后 `/proc/cmdline` 为准。
+还须只读核对 `/sys/fs/cgroup` 下 pressure 文件、
+`/sys/block/zram0/backing_dev`、`/sys/class/touch/touch_dev/palm_sensor`
+及重现时 pstore/kernel 日志；配置对齐本身不能保证这些接口可用，
+也不能宣称黑屏已修复。
+
+本地 Clang 12.0.5 完整 `Image.gz` 构建通过：使用基础 perf defconfig、
+sdm845-common 和 polaris 片段，不包含工作流后续集成的 SukiSU/SUSFS。
+构建中发现 TAS2557 音频驱动旧四字符 ioctl 类型常量使用有符号左移，
+在音频子树自身 `-Werror` 下失败；仅把该常量标为 `unsigned`，
+让 32 位回绕成为定义良好的运算，不改变 ioctl 编号。
+宿主编译断言确认首尾两个命令仍为 `0xf53d3701`、`0xf53d3708`。
+旧触摸驱动的 VLA 等警告仍存在，本轮未借此重写驱动。
+
 ## 后续更新：官方 4.9 palm 接口移植
 
 在 PSI 修复 e3b2e749e 之后，找到与 ROM 一致的小米官方 dipper-q-oss 实现。

@@ -4,6 +4,40 @@
 温控基线为 0153709c54678cb11b0a4f8482088152f4421d1d，随后增量修复。
 保留既有温控、显示、Wi-Fi、SELinux 检查和工作流集成方式。
 
+## 原 boot 配置对齐（2026-10）
+
+洛雪原 boot 的配置与用户提供的实机 `config` 相同。已在 polaris
+专用配置中补开 IPC、cgroup、namespace、网络过滤及 zram writeback
+等原 boot 具备的接口；按原 boot 关闭 KFENCE、SCHEDSTATS，
+选择 QPNP LED 而非 QTI 触觉驱动，并移除 `cgroup_disable=pressure`，
+保留 pstore/ramoops。polaris 片段也显式启用内建 QCACLD，避免缺少
+通用片段时漏掉 Wi-Fi。合并配置经 `olddefconfig` 验证后生效。
+
+兼容仓库当前工作流对设备 `.config` 片段只解析 `y/m/n`，不读取
+`CONFIG_CMDLINE` 等字符串；故本分支新增 polaris 专用 defconfig。
+下次运行工作流时请使用以下两个输入，**不要继续选通用
+`vendor/sdm845-perf_defconfig`**，否则命令行的 cgroup pressure 禁用项
+可能仍然存在：
+
+    defconfig: vendor/polaris-perf_defconfig
+    config: vendor/xiaomi/polaris.config
+
+工作流文件本身未改。关闭项在设备片段中写成 `CONFIG_X=n`，使该
+工作流能够正确解析；专用 defconfig 保存其无法解析的字符串配置。
+
+已从用户提供的旧 AK3 中提取实际编入的配置：IPC/cgroup 等大部分选项
+**本来已经开启**，真正未对齐的是 zram writeback、上述调试/触觉开关
+及内核命令行。本轮改动不应被描述为旧包缺少全部这些接口。
+“perf defconfig + 通用 + polaris”本地配置的差异由 151 项降至 98 项；
+“perf defconfig + polaris”单独合并时为 99 项，旧 AK3 与原 boot 则有
+137 项差异，三者不是同一编译配置。
+
+这不是把伪装为 5.15 的配置整体复制到 4.19。仍有工具链、源码缺失的
+小米私有功能及需实机证据才能决定的开关；SukiSU/SUSFS/DroidSpace
+由工作流后续集成，还须核对最终产物的 `.config`。现有日志不足以证明
+随机黑屏原因或宣称已修复。具体开/关项、剩余差异和运行时核对方法见
+[接口核对报告](Documentation/arm64/hyperos4-compat-audit.zh-CN.md)。
+
 ## 最新：小米官方 4.9 手掌传感器移植
 
 已参考小米官方 dipper-q-oss 的 SDM845 Android 10 代码，将
