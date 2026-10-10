@@ -38,6 +38,21 @@
 随机黑屏原因或宣称已修复。具体开/关项、剩余差异和运行时核对方法见
 [接口核对报告](Documentation/arm64/hyperos4-compat-audit.zh-CN.md)。
 
+## 4.19 fs-verity、FUSE 与 PSI 配置核对
+
+本仓库实际为 Linux 4.19.325，已有 `fs/verity/` 和 ext4/F2FS 接口，
+不需要套用 4.9 回移补丁。用户旧 AK3 也已编入 fs-verity、FUSE、PSI 和
+MEMCG；本分支仅针对 polaris 固定这些配置、关闭 sdcardfs，并用上述专用
+defconfig 去掉 `cgroup_disable=pressure`。这不能单凭日志证明已解决
+`EOPNOTSUPP`、存储状态变化、进程死亡或随机黑屏。
+
+在所有配置片段合并且 `olddefconfig` 完成后、编译前核对最终配置：
+
+    bash scripts/hyperos4/check_polaris_config.sh out/.config
+
+可选第二参数为实机保存的 `/proc/cmdline` 文件，用于检查引导器另传的
+PSI/cgroup 禁用参数。详见[4.19 存储与压力配置报告](Documentation/arm64/hyperos4-verity-fuse-psi.zh-CN.md)。
+
 ## 最新：小米官方 4.9 手掌传感器移植
 
 已参考小米官方 dipper-q-oss 的 SDM845 Android 10 代码，将
