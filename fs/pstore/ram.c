@@ -990,18 +990,49 @@ static int __init ramoops_memreserve(char *p)
 		return 1;
 
 	size = memparse(p, &p) & PAGE_MASK;
+	/* A tiny or malformed reservation cannot hold useful pstore zones. */
+	if (size < 64 * 1024) {
+		pr_err("ramoops reservation too small: %lx\n", size);
+		return 1;
+	}
+
 	ramoops_data.mem_size = size;
 	ramoops_data.mem_address = 0xB0000000;
-	ramoops_data.console_size = size / 2;
-	ramoops_data.pmsg_size = size / 2;
+	/*
+	 * Keep independent regions for console and pmsg, but reserve a real
+	 * dump area for panic/oops records. With the platform's standard 4 MiB
+	 * reservation this yields 256 KiB records and ten dump slots when ftrace
+	 * is disabled. Honour ftrace only when explicitly selected in Kconfig.
+	 */
+	ramoops_data.record_size = rounddown_pow_of_two(size / 16);
+	ramoops_data.console_size = rounddown_pow_of_two(size / 4);
+	ramoops_data.pmsg_size = rounddown_pow_of_two(size / 8);
+#if defined(CONFIG_PSTORE_FTRACE)
+	ramoops_data.ftrace_size = rounddown_pow_of_two(size / 8);
+	ramoops_data.flags = RAMOOPS_FLAG_FTRACE_PER_CPU;
+#endif
 	ramoops_data.dump_oops = 1;
 
 	pr_info("msm_reserve_ramoops_memory addr=%llx,size=%lx\n",
 		ramoops_data.mem_address, ramoops_data.mem_size);
-	pr_info("msm_reserve_ramoops_memory record_size=%lx,ftrace_size=%lx\n",
-		ramoops_data.record_size, ramoops_data.ftrace_size);
+	pr_info("msm_reserve_ramoops_memory record=%lx,console=%lx,pmsg=%lx,ftrace=%lx\n",
+		ramoops_data.record_size, ramoops_data.console_size,
+		ramoops_data.pmsg_size, ramoops_data.ftrace_size);
 
-	memblock_reserve(ramoops_data.mem_address, ramoops_data.mem_size);
+	if (!memblock_is_region_memory(ramoops_data.mem_address,
+				       ramoops_data.mem_size)) {
+		pr_err("ramoops range %llx-%llx is not fully backed by system RAM\n",
+		       ramoops_data.mem_address,
+		       ramoops_data.mem_address + ramoops_data.mem_size);
+		memset(&ramoops_data, 0, sizeof(ramoops_data));
+		return 1;
+	}
+	if (memblock_reserve(ramoops_data.mem_address, ramoops_data.mem_size)) {
+		pr_err("failed to reserve ramoops memory at %llx (%lx bytes)\n",
+		       ramoops_data.mem_address, ramoops_data.mem_size);
+		memset(&ramoops_data, 0, sizeof(ramoops_data));
+		return 1;
+	}
 
 	return 0;
 }
@@ -1009,6 +1040,11 @@ early_param("ramoops_memreserve", ramoops_memreserve);
 
 static int __init msm_register_ramoops_device(void)
 {
+	if (!ramoops_data.mem_size) {
+		pr_info("ramoops memory was not reserved; skipping platform device\n");
+		return 0;
+	}
+
 	pr_info("msm_register_ramoops_device\n");
 	if (platform_device_register(&ramoops_dev))
 		pr_info("Unable to register ramoops platform device\n");
