@@ -51,12 +51,11 @@ set -- $(LC_ALL=C "$@" -Wa,--version -c -x assembler /dev/null -o /dev/null 2>/d
 IFS=' '
 set -- $1
 
-min_tool_version=$(dirname $0)/min-tool-version.sh
-
 if [ "$1" = GNU -a "$2" = assembler ]; then
 	shift $(($# - 1))
 	version=$1
-	min_version=$($min_tool_version binutils)
+	# Match the minimum documented by this 4.19 tree.
+	min_version=2.20.0
 	name=GNU
 else
 	echo "$orig_args: unknown assembler invoked" >&2
